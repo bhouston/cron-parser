@@ -1,10 +1,11 @@
-/** Calculations for hashed values. */
+/** Calculations for hashed values. VerifyScript checks their contracts, see VERIFYSCRIPT.md. */
 import { getFieldName } from './syntax';
 
 /**
  * Computes a numeric hash from a given string
  * @param {string} str A value to hash
  * @returns {number} A numeric hash computed from the given value
+ * @ensures Number.isInteger(result) && result >= 0 && result <= 4294967295
  */
 export function hashText(str: string): number {
   let h = 2166136261 >>> 0;
@@ -17,6 +18,8 @@ export function hashText(str: string): number {
 
 /**
  * Turns the state of the random number generator into its next value.
+ * @requires Number.isSafeInteger(state)
+ * @ensures result >= 0 && result < 1
  */
 export function scrambleState(state: number): number {
   let t = state;
@@ -27,17 +30,36 @@ export function scrambleState(state: number): number {
 
 /**
  * Picks one of `count` positions, from 0. The random value is a multiple of 2 ** -32.
+ * @requires randomValue >= 0 && randomValue <= 0.9999999998
+ * @requires Number.isInteger(count) && count >= 1 && count <= 60
+ * @ensures range: result >= 0 && result < count
+ * @ensures whole: Number.isInteger(result)
  */
 export function getHashedOffset(randomValue: number, count: number): number {
   const position = randomValue * count;
+  /** @assert position < count */
   return Math.floor(position);
 }
 
 /**
  * The values of a range that are `offset` after a multiple of the step.
+ * @numeric int
+ * @requires min >= 0 && min <= max && max <= 59
+ * @requires step >= 1 && step <= 1000000000 && offset >= 0 && offset < step
+ * @ensures range: result.every((value) => value >= min && value <= max)
+ * @ensures step: result.every((value) => (value - offset) % step === 0)
+ * @ensures some: step > max - min + 1 || result.length >= 1
  */
 export function getSteppedValues(min: number, max: number, step: number, offset: number): number[] {
   const values: number[] = [];
+  /**
+   * @invariant values.length <= i
+   * @invariant i >= 0 && (i - offset) % step === 0
+   * @invariant values.length === 0 || values.every((value) => value >= min && value <= max)
+   * @invariant values.every((value) => (value - offset) % step === 0)
+   * @invariant values.length >= 1 || i <= min + step - 1
+   * @decreases i <= max ? max - i + 1 : 0
+   */
   for (let i = Math.floor(min / step) * step + offset; i <= max; i += step) {
     if (i >= min) {
       values.push(i);
@@ -48,6 +70,10 @@ export function getSteppedValues(min: number, max: number, step: number, offset:
 
 /**
  * The most values that a step can select from a range.
+ * @numeric int
+ * @requires min >= 0 && min <= max && max <= 59 && step >= 1
+ * @ensures enough: result * step >= max - min + 1
+ * @ensures needed: (result - 1) * step < max - min + 1
  */
 export function countSteppedValues(min: number, max: number, step: number): number {
   return Math.ceil((max - min + 1) / step);
@@ -64,6 +90,12 @@ export function countSteppedValues(min: number, max: number, step: number): numb
  * @param {number} fieldMax - Highest value the field can hold.
  * @param {string} field - The field being parsed, used when reporting an unusable range.
  * @param {boolean} strict - If true, will throw an error on a range outside the constraints.
+ * @requires !Number.isNaN(min) && !Number.isNaN(max) && fieldMin <= fieldMax
+ * @requires /^[A-Z][A-Za-z]*$/.test(field)
+ * @ensures field: result.min >= fieldMin && result.min <= result.max && result.max <= fieldMax
+ * @ensures written: result.min >= min && result.max <= max
+ * @ensures kept: min < fieldMin || max > fieldMax || (result.min === min && result.max === max)
+ * @ensures strict: !strict || (result.min === min && result.max === max)
  */
 export function getHashedRange(
   min: number,

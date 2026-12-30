@@ -100,6 +100,7 @@ export class CronDate {
   /**
    * Discards the recorded daylight savings start window. The two halves are
    * only meaningful together, so neither is writable on its own.
+   * @ensures this.#dstStart === null && this.#dstStartLandingHour === null
    */
   clearDstStart(): void {
     this.#dstStart = null;
@@ -117,6 +118,8 @@ export class CronDate {
   /**
    * Sets daylight savings end time.
    * @param {number | null} value
+   * @requires value === null || !Number.isNaN(value)
+   * @ensures this.#dstEnd === value
    */
   set dstEnd(value: number | null) {
     this.#dstEnd = value;
