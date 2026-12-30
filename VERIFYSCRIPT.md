@@ -3,8 +3,7 @@
 This branch adds [VerifyScript](https://github.com/bhouston/verifyscript) contracts to cron-parser. Check them with:
 
 ```sh
-npm ci --ignore-scripts
-npx verifyscript@0.0.22 check -p tsconfig.json
+npm run verify
 ```
 
 The command verifies 52 functions and methods and reports no diagnostics.

@@ -6,6 +6,8 @@
   "types": "dist/types/index.d.ts",
   "type": "commonjs",
   "scripts": {
+    "vsc": "vsc",
+    "verify": "vsc",
     "clean": "rimraf dist",
     "bench": "cross-env node -r ts-node/register benchmarks/index.ts",
     "bench:pattern": "cross-env node -r ts-node/register benchmarks/pattern.ts",
@@ -35,6 +37,7 @@
     "luxon": "^3.7.2"
   },
   "devDependencies": {
+    "verifyscript": "0.0.24",
     "@tsd/typescript": "^6.0.3",
     "@types/jest": "^30.0.0",
     "@types/luxon": "^3.7.6",
