@@ -1,6 +1,21 @@
 import { CronFieldCollection } from './CronFieldCollection';
 import { CronExpression, CronExpressionOptions } from './CronExpression';
 import { type PRNG, seededRandom } from './utils/random';
+import { countSteppedValues, getHashedOffset, getHashedRange, getSteppedValues } from './utils/hash';
+import {
+  assertMaxFieldValues,
+  completeRange,
+  createRange,
+  getFieldName,
+  getRawFields,
+  hasSpecialCharacter,
+  isWildcardText,
+  normalizeValue,
+  parseBound,
+  parseNthDay,
+  validateRange,
+  validateRepeatInterval,
+} from './utils/syntax';
 import {
   CronSecond,
   CronMinute,
@@ -67,14 +82,7 @@ export enum DayOfWeek {
   sat = 6,
 }
 
-export type RawCronFields = {
-  second: string;
-  minute: string;
-  hour: string;
-  dayOfMonth: string;
-  month: string;
-  dayOfWeek: string;
-};
+export type { RawCronFields } from './utils/syntax';
 
 /**
  * Static class that parses a cron expression and returns a CronExpression object.
@@ -86,12 +94,6 @@ export type RawCronFields = {
  * No field can hold this many distinct values, so exceeding it always means the list repeats values.
  */
 const MAX_FIELD_VALUES = 256;
-
-/**
- * Upper bound on the length of a cron expression.
- * Listing every value of every field needs about half of this, so a longer expression is never meaningful.
- */
-const MAX_EXPRESSION_LENGTH = 1024;
 
 export class CronExpressionParser {
   /**
@@ -112,10 +114,8 @@ export class CronExpressionParser {
     if (trimmed && Object.hasOwn(PredefinedExpressions, trimmed)) {
       expression = PredefinedExpressions[trimmed as keyof typeof PredefinedExpressions];
     }
-    const rawFields = CronExpressionParser.#getRawFields(expression, strict);
-    // `?` is an alias for `*`, so either of them leaves the day field unrestricted
-    const isWildcard = (value: string) => value === '*' || value === '?';
-    if (strict && !isWildcard(rawFields.dayOfMonth) && !isWildcard(rawFields.dayOfWeek)) {
+    const rawFields = getRawFields(expression, strict);
+    if (strict && !isWildcardText(rawFields.dayOfMonth) && !isWildcardText(rawFields.dayOfWeek)) {
       throw new Error('Cannot use both dayOfMonth and dayOfWeek together in strict mode!');
     }
 
@@ -155,7 +155,7 @@ export class CronExpressionParser {
       strict,
       CronDayOfMonth.hashMax(month),
     ) as DayOfMonthRange[];
-    const { dayOfWeek: _dayOfWeek, nthDayOfWeek } = CronExpressionParser.#parseNthDay(rawFields.dayOfWeek);
+    const { dayOfWeek: _dayOfWeek, nthDayOfWeek } = parseNthDay(rawFields.dayOfWeek);
     const dayOfWeek = CronExpressionParser.#parseField(
       CronUnit.DayOfWeek,
       _dayOfWeek,
@@ -173,36 +173,6 @@ export class CronExpressionParser {
       dayOfWeek: new CronDayOfWeek(dayOfWeek, { rawValue: rawFields.dayOfWeek, nthDayOfWeek }),
     });
     return new CronExpression(fields, { ...options, expression });
-  }
-
-  /**
-   * Get the raw fields from a cron expression.
-   * @param {string} expression - The cron expression to parse.
-   * @param {boolean} strict - If true, will throw an error if the expression contains both dayOfMonth and dayOfWeek.
-   * @private
-   * @returns {RawCronFields} The raw fields.
-   */
-  static #getRawFields(expression: string, strict: boolean): RawCronFields {
-    if (strict && !expression.length) {
-      throw new Error('Invalid cron expression');
-    }
-    expression = expression || '0 * * * * *';
-    if (expression.length > MAX_EXPRESSION_LENGTH) {
-      throw new Error(`Invalid cron expression, too long, expected at most ${MAX_EXPRESSION_LENGTH} characters`);
-    }
-    const atoms = expression.trim().split(/\s+/);
-    if (strict && atoms.length < 6) {
-      throw new Error('Invalid cron expression, expected 6 fields');
-    }
-    if (atoms.length > 6) {
-      throw new Error('Invalid cron expression, too many fields');
-    }
-    const defaults = ['0', '*', '*', '*', '*', '*'];
-    if (atoms.length < defaults.length) {
-      atoms.unshift(...defaults.slice(0, defaults.length - atoms.length));
-    }
-    const [second, minute, hour, dayOfMonth, month, dayOfWeek] = atoms;
-    return { second, minute, hour, dayOfMonth, month, dayOfWeek };
   }
 
   /**
@@ -313,9 +283,9 @@ export class CronExpressionParser {
             throw new Error(`Invalid step: ${stepNum}, must be positive`);
           }
 
-          const range = CronExpressionParser.#hashedRange(minNum, maxNum, constraints, field, strict);
-          count += Math.ceil((range.max - range.min + 1) / stepNum);
-          CronExpressionParser.#assertMaxFieldValues(field, count);
+          const range = getHashedRange(minNum, maxNum, constraints.min, constraints.max, field, strict);
+          count += countSteppedValues(range.min, range.max, stepNum);
+          assertMaxFieldValues(field, count, MAX_FIELD_VALUES);
           return `${separator}${CronExpressionParser.#hashedStep(randomValue, range.min, range.max, stepNum, field, strict)}`;
         }
         // H(range)
@@ -323,7 +293,7 @@ export class CronExpressionParser {
           const minNum = parseInt(min, 10);
           const maxNum = parseInt(max, 10);
 
-          const range = CronExpressionParser.#hashedRange(minNum, maxNum, constraints, field, strict);
+          const range = getHashedRange(minNum, maxNum, constraints.min, constraints.max, field, strict);
           return `${separator}${CronExpressionParser.#hashedValue(randomValue, range.min, range.max)}`;
         }
         // H/step
@@ -335,8 +305,8 @@ export class CronExpressionParser {
             throw new Error(`Invalid step: ${stepNum}, must be positive`);
           }
 
-          count += Math.ceil((constraints.max - constraints.min + 1) / stepNum);
-          CronExpressionParser.#assertMaxFieldValues(field, count);
+          count += countSteppedValues(constraints.min, constraints.max, stepNum);
+          assertMaxFieldValues(field, count, MAX_FIELD_VALUES);
           return `${separator}${CronExpressionParser.#hashedStep(randomValue, constraints.min, constraints.max, stepNum, field, strict)}`;
         }
         // H
@@ -360,55 +330,7 @@ export class CronExpressionParser {
    * @private
    */
   static #hashedValue(randomValue: number, min: number, max: number): number {
-    return Math.floor(randomValue * (max - min + 1)) + min;
-  }
-
-  /**
-   * Name a field the way the expression object does, rather than the Pascal case of CronUnit.
-   * @param {CronUnit} field - The field to name.
-   * @private
-   */
-  static #fieldName(field: CronUnit): string {
-    return field.charAt(0).toLowerCase() + field.slice(1);
-  }
-
-  /**
-   * Narrow an explicit hashed range to the values the field can hold, so that values are only
-   * ever drawn from the range a step is measured against. In strict mode a bound outside the
-   * field constraints is rejected instead of clamped, which keeps the range reported in the
-   * error the one that was written.
-   * @param {number} min - Lowest value the expression asks for.
-   * @param {number} max - Highest value the expression asks for.
-   * @param {CronConstraints} constraints - The constraints for the field.
-   * @param {CronUnit} field - The field being parsed, used when reporting an unusable range.
-   * @param {boolean} strict - If true, will throw an error on a range outside the constraints.
-   * @private
-   */
-  static #hashedRange(
-    min: number,
-    max: number,
-    constraints: CronConstraints,
-    field: CronUnit,
-    strict: boolean,
-  ): { min: number; max: number } {
-    if (min > max) {
-      throw new Error(`Invalid range: ${min}-${max}, min > max`);
-    }
-    if (strict && (min < constraints.min || max > constraints.max)) {
-      throw new Error(
-        `Invalid range: ${min}-${max}, outside the ${constraints.min}-${constraints.max} range of the ${CronExpressionParser.#fieldName(field)} field`,
-      );
-    }
-
-    const rangeMin = Math.max(min, constraints.min);
-    const rangeMax = Math.min(max, constraints.max);
-    if (rangeMin > rangeMax) {
-      throw new Error(
-        `Invalid range: ${min}-${max}, no usable value in the ${CronExpressionParser.#fieldName(field)} field`,
-      );
-    }
-
-    return { min: rangeMin, max: rangeMax };
+    return getHashedOffset(randomValue, max - min + 1) + min;
   }
 
   /**
@@ -433,19 +355,10 @@ export class CronExpressionParser {
     strict: boolean,
   ): string {
     if (strict && step > max - min + 1) {
-      throw new Error(
-        `Invalid step: ${step}, wider than the ${min}-${max} range of the ${CronExpressionParser.#fieldName(field)} field`,
-      );
+      throw new Error(`Invalid step: ${step}, wider than the ${min}-${max} range of the ${getFieldName(field)} field`);
     }
 
-    const offset = Math.floor(randomValue * step);
-    const values = [];
-    for (let i = Math.floor(min / step) * step + offset; i <= max; i += step) {
-      if (i >= min) {
-        values.push(i);
-      }
-    }
-
+    const values = getSteppedValues(min, max, step, getHashedOffset(randomValue, step));
     if (values.length === 0) {
       return String(CronExpressionParser.#hashedValue(randomValue, min, max));
     }
@@ -455,18 +368,6 @@ export class CronExpressionParser {
     }
 
     return values.join(',');
-  }
-
-  /**
-   * Throw once a field has expanded to more than MAX_FIELD_VALUES values.
-   * @param {CronUnit} field - The field being parsed.
-   * @param {number} count - The number of values collected so far.
-   * @private
-   */
-  static #assertMaxFieldValues(field: CronUnit, count: number): void {
-    if (count > MAX_FIELD_VALUES) {
-      throw new Error(`Constraint error, too many values in ${field} field, expected at most ${MAX_FIELD_VALUES}`);
-    }
   }
 
   /**
@@ -482,7 +383,7 @@ export class CronExpressionParser {
       if (Array.isArray(result)) {
         stack.push(...result);
       } else {
-        if (CronExpressionParser.#isValidConstraintChar(constraints, result)) {
+        if (hasSpecialCharacter(constraints.chars, result.toString())) {
           stack.push(result);
         } else if (typeof result === 'string' && /[a-z]/i.test(result)) {
           // e.g. `15W` in the day of month field: only `LW` is supported,
@@ -496,14 +397,14 @@ export class CronExpressionParser {
               `Constraint error, got value ${result} expected range ${constraints.min}-${constraints.max}`,
             );
           }
-          stack.push(field === CronUnit.DayOfWeek ? v % 7 : result);
+          stack.push(normalizeValue(v, field === CronUnit.DayOfWeek));
         }
       }
     }
 
     const atoms = val.split(',');
     for (const atom of atoms) {
-      CronExpressionParser.#assertMaxFieldValues(field, stack.length);
+      assertMaxFieldValues(field, stack.length, MAX_FIELD_VALUES);
       if (!(atom.length > 0)) {
         throw new Error('Invalid list value format');
       }
@@ -526,67 +427,10 @@ export class CronExpressionParser {
       throw new Error(`Invalid repeat: ${val}`);
     }
     if (atoms.length === 2) {
-      if (!atoms[0].includes('-')) {
-        atoms[0] = `${atoms[0]}-${constraints.max}`;
-      }
-      return CronExpressionParser.#parseRange(field, atoms[0], +atoms[1], constraints);
+      return CronExpressionParser.#parseRange(field, completeRange(atoms[0], constraints.max), +atoms[1], constraints);
     }
 
     return CronExpressionParser.#parseRange(field, val, 1, constraints);
-  }
-
-  /**
-   * Validate a cron range.
-   * @param {number} min - The minimum value of the range.
-   * @param {number} max - The maximum value of the range.
-   * @param {CronConstraints} constraints - The constraints for the field.
-   * @private
-   * @returns {void}
-   * @throws {Error} Throws an error if the range is invalid.
-   */
-  static #validateRange(min: number, max: number, constraints: CronConstraints): void {
-    const isValid = !isNaN(min) && !isNaN(max) && min >= constraints.min && max <= constraints.max;
-    if (!isValid) {
-      throw new Error(`Constraint error, got range ${min}-${max} expected range ${constraints.min}-${constraints.max}`);
-    }
-    if (min > max) {
-      throw new Error(`Invalid range: ${min}-${max}, min(${min}) > max(${max})`);
-    }
-  }
-
-  /**
-   * Validate a cron repeat interval.
-   * @param {number} repeatInterval - The repeat interval to validate.
-   * @private
-   * @returns {void}
-   * @throws {Error} Throws an error if the repeat interval is invalid.
-   */
-  static #validateRepeatInterval(repeatInterval: number): void {
-    if (!(!isNaN(repeatInterval) && repeatInterval > 0)) {
-      throw new Error(`Constraint error, cannot repeat at every ${repeatInterval} time.`);
-    }
-  }
-
-  /**
-   * Create a range from a cron expression.
-   * @param {CronUnit} field - The field to parse.
-   * @param {number} min - The minimum value of the range.
-   * @param {number} max - The maximum value of the range.
-   * @param {number} repeatInterval - The repeat interval of the range.
-   * @private
-   * @returns {number[]} The created range.
-   */
-  static #createRange(field: CronUnit, min: number, max: number, repeatInterval: number): number[] {
-    const stack: number[] = [];
-    if (field === CronUnit.DayOfWeek && max % 7 === 0 && (max - min) % repeatInterval === 0) {
-      stack.push(0);
-    }
-    for (let index = min; index <= max; index += repeatInterval) {
-      if (stack.indexOf(index) === -1) {
-        stack.push(index);
-      }
-    }
-    return stack;
   }
 
   /**
@@ -611,46 +455,11 @@ export class CronExpressionParser {
     if (atoms.length > 2) {
       throw new Error(`Invalid range: ${val}`);
     }
-    // digits only: parseInt would read 3L as 3, and +'' would be 0
-    const [min, max] = atoms.map((atom) => (/^\d+$/.test(atom) ? +atom : NaN));
-    this.#validateRange(min, max, constraints);
-    this.#validateRepeatInterval(repeatInterval);
+    const [min, max] = atoms.map(parseBound);
+    validateRange(min, max, constraints.min, constraints.max);
+    validateRepeatInterval(repeatInterval);
 
     // Create range
-    return this.#createRange(field, min, max, repeatInterval);
-  }
-
-  /**
-   * Parse a cron expression.
-   * @param {string} val - The cron expression to parse.
-   * @private
-   * @returns {string} The parsed cron expression.
-   */
-  static #parseNthDay(val: string): { dayOfWeek: string; nthDayOfWeek?: number } {
-    const atoms = val.split('#');
-    if (atoms.length <= 1) {
-      return { dayOfWeek: atoms[0] };
-    }
-    const matches = val.match(/([,\-/L])/);
-    if (matches !== null) {
-      throw new Error(
-        `Constraint error, invalid dayOfWeek \`#\` and \`${matches?.[0]}\` special characters are incompatible`,
-      );
-    }
-    if (atoms.length > 2 || !/^0*[1-5]$/.test(atoms[1])) {
-      throw new Error('Constraint error, invalid dayOfWeek occurrence number (#)');
-    }
-    return { dayOfWeek: atoms[0], nthDayOfWeek: +atoms[1] };
-  }
-
-  /**
-   * Checks if a character is valid for a field.
-   * @param {CronConstraints} constraints - The constraints for the field.
-   * @param {string | number} value - The value to check.
-   * @private
-   * @returns {boolean} Whether the character is valid for the field.
-   */
-  static #isValidConstraintChar(constraints: CronConstraints, value: string | number): boolean {
-    return constraints.chars.some((char) => value.toString().includes(char));
+    return createRange(field === CronUnit.DayOfWeek, min, max, repeatInterval);
   }
 }

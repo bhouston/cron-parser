@@ -1,4 +1,5 @@
 import { CronChars, CronConstraints, CronFieldType, CronMax, CronMin } from './types';
+import { coversRange, findDuplicate, findNearestValue, hasLastCharacter } from '../utils/values';
 
 /**
  * Represents the serialized form of a cron field.
@@ -108,7 +109,7 @@ export abstract class CronField {
     };
     this.#values = [...values].sort(CronField.sorter);
     this.#wildcard = this.options.wildcard !== undefined ? this.options.wildcard : this.#isWildcardValue();
-    this.#hasLastChar = this.options.rawValue.replace(/LW/g, '').includes('L') || values.includes('L');
+    this.#hasLastChar = hasLastCharacter(this.options.rawValue, values.includes('L'));
     this.#hasLastWeekdayChar = values.includes('LW');
     this.#hasQuestionMarkChar = this.options.rawValue.includes('?') || values.includes('?');
   }
@@ -203,17 +204,7 @@ export abstract class CronField {
    * @param reverse - When true, search in reverse for previous smaller value
    */
   static findNearestValueInList(values: number[], currentValue: number, reverse: boolean): number | null {
-    if (reverse) {
-      for (let i = values.length - 1; i >= 0; i--) {
-        if (values[i] < currentValue) return values[i];
-      }
-      return null;
-    }
-
-    for (let i = 0; i < values.length; i++) {
-      if (values[i] > currentValue) return values[i];
-    }
-    return null;
+    return findNearestValue(values, currentValue, reverse);
   }
 
   /**
@@ -261,7 +252,7 @@ export abstract class CronField {
       );
     }
     // check for duplicate value in this.#values array
-    const duplicate = this.#values.find((value, index) => this.#values.indexOf(value) !== index);
+    const duplicate = findDuplicate(this.#values as number[]);
     if (duplicate !== undefined) {
       throw new Error(`${this.constructor.name} Validation error, duplicate values found: ${duplicate}`);
     }
@@ -277,8 +268,6 @@ export abstract class CronField {
       return ['*', '?'].includes(this.options.rawValue);
     }
 
-    return Array.from({ length: this.max - this.min + 1 }, (_, i) => i + this.min).every((value) =>
-      this.#values.includes(value),
-    );
+    return coversRange(this.#values as number[], this.min, this.max);
   }
 }

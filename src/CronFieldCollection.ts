@@ -10,6 +10,8 @@ import {
   CronChars,
 } from './fields';
 import { SixtyRange, HourRange, DayOfMonthRange, MonthRange, DayOfWeekRange } from './fields/types';
+import { formatFullRange, formatRange } from './utils/format';
+import { getLongestMonth, removeSundayAlias } from './utils/values';
 
 export type FieldRange = {
   start: number | CronChars;
@@ -174,7 +176,7 @@ export class CronFieldCollection {
     // With several months, the expression is valid if the smallest day of
     // month fits in at least one of them.
     if (!dayOfMonth.hasLastChar && !dayOfMonth.hasLastWeekdayChar && dayOfWeek.isWildcard) {
-      const longestMonth = Math.max(...month.values.map((value) => CronMonth.daysInMonth[value - 1]));
+      const longestMonth = getLongestMonth(month.values, true);
       if (!(parseInt(dayOfMonth.values[0] as string, 10) <= longestMonth)) {
         throw new Error('Invalid explicit day of month definition');
       }
@@ -335,17 +337,19 @@ export class CronFieldCollection {
     if (!step) {
       return null;
     }
-    if (step === 1 && range.start === field.min && range.end && range.end >= max) {
-      const isDayField = field instanceof CronDayOfMonth || field instanceof CronDayOfWeek;
-      if (isDayField && !field.isWildcard) {
-        return null;
-      }
-      return field.hasQuestionMarkChar ? '?' : '*';
+    if (typeof range.start !== 'number' || !range.end) {
+      return null;
     }
-    if (step !== 1 && range.start === field.min && range.end && range.end >= max - step + 1) {
-      return `*/${step}`;
-    }
-    return null;
+    const isDayField = field instanceof CronDayOfMonth || field instanceof CronDayOfWeek;
+    return formatFullRange(
+      range.start,
+      range.end,
+      step,
+      field.min,
+      max,
+      isDayField && !field.isWildcard,
+      field.hasQuestionMarkChar,
+    );
   }
 
   /**
@@ -356,11 +360,6 @@ export class CronFieldCollection {
    */
   static #handleMultipleRanges(range: FieldRange): string {
     const step = range.step;
-    if (step === 1) {
-      return `${range.start}-${range.end}`;
-    }
-
-    const multiplier = range.start === 0 ? range.count - 1 : range.count;
     /* istanbul ignore if */
     if (!step) {
       throw new Error('Unexpected range step');
@@ -369,25 +368,11 @@ export class CronFieldCollection {
     if (!range.end) {
       throw new Error('Unexpected range end');
     }
-    if (step * multiplier > range.end) {
-      const mapFn = (_: number, index: number) => {
-        /* istanbul ignore if */
-        if (typeof range.start !== 'number') {
-          throw new Error('Unexpected range start');
-        }
-        return index % step === 0 ? range.start + index : null;
-      };
-      /* istanbul ignore if */
-      if (typeof range.start !== 'number') {
-        throw new Error('Unexpected range start');
-      }
-      const seed = { length: range.end - range.start + 1 };
-      return Array.from(seed, mapFn)
-        .filter((value) => value !== null)
-        .join(',');
+    /* istanbul ignore if */
+    if (typeof range.start !== 'number') {
+      throw new Error('Unexpected range start');
     }
-
-    return `${range.start}-${range.end}/${step}`;
+    return formatRange(range.start, range.end, step, range.count);
   }
 
   /**
@@ -411,7 +396,7 @@ export class CronFieldCollection {
       }
       max = 6;
       // 7 is Sunday like 0, and L items sort after the numbers, so 7 is not always last
-      values = field.values.filter((value) => value !== 7);
+      values = removeSundayAlias(field.values as number[]) as typeof values;
     }
     if (field instanceof CronDayOfMonth) {
       max = this.#month.values.length === 1 ? CronMonth.daysInMonth[this.#month.values[0] - 1] : field.max;
