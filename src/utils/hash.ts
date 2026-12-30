@@ -34,6 +34,7 @@ export function scrambleState(state: number): number {
  * @requires Number.isInteger(count) && count >= 1 && count <= 60
  * @ensures range: result >= 0 && result < count
  * @ensures whole: Number.isInteger(result)
+ * @ensures even: result <= randomValue * count && randomValue * count < result + 1
  */
 export function getHashedOffset(randomValue: number, count: number): number {
   const position = randomValue * count;

@@ -100,7 +100,8 @@ export function getNextHour(hour: number): number {
  * How far the clock was set back, or 0 if it was not.
  * @requires Number.isFinite(earlierOffset) && Number.isFinite(offset)
  * @ensures range: result >= 0
- * @ensures back: earlierOffset > offset || result === 0
+ * @ensures same: earlierOffset > offset || result === 0
+ * @ensures back: earlierOffset <= offset || result === earlierOffset - offset
  */
 export function getBackwardShift(earlierOffset: number, offset: number): number {
   return Math.max(0, earlierOffset - offset);

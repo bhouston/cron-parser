@@ -211,6 +211,7 @@ export function getScheduleLength(first: string): number {
  * @ensures kept: result === value || result.length === value.length - 2
  * @ensures inside: result === value || result === value.slice(1, -1)
  * @ensures quoted: result === value || (value[0] === value[value.length - 1] && (value[0] === "'" || value[0] === '"'))
+ * @ensures removed: value.length < 2 || value[0] !== value[value.length - 1] || (value[0] !== "'" && value[0] !== '"') || result !== value
  */
 export function removeQuotes(value: string): string {
   const isQuoted =
