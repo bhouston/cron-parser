@@ -1,5 +1,6 @@
 import { CronField, CronFieldOptions } from './CronField';
 import { CronChars, CronMax, CronMin, DayOfWeekRange } from './types';
+import { isLastWeekdayValue, isValidNthDay } from '../utils/values';
 
 const MIN_DAY = 0;
 const MAX_DAY = 7;
@@ -24,7 +25,7 @@ export class CronDayOfWeek extends CronField {
   }
 
   static isValidChar(value: string): boolean {
-    return /^[0-7]?L$/.test(value);
+    return isLastWeekdayValue(value);
   }
 
   static get validChars(): RegExp {
@@ -42,7 +43,7 @@ export class CronDayOfWeek extends CronField {
     if (this.values.some((value) => value === 'L')) {
       throw new Error(`${this.constructor.name} Validation error, unexpected standalone L`);
     }
-    if (!Number.isInteger(this.nthDay) || this.nthDay < 0 || this.nthDay > 5) {
+    if (!isValidNthDay(this.nthDay)) {
       throw new Error(`${this.constructor.name} Validation error, invalid nthDayOfWeek ${this.nthDay}, expected 1-5`);
     }
   }

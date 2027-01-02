@@ -1,4 +1,15 @@
 import { DateTime, DateObjectUnits } from 'luxon';
+import {
+  findLastSecondBefore,
+  getBackwardShift,
+  getHoursAdvanced,
+  getLastDayOfMonth,
+  getNextHour,
+  isInLastWeek,
+  isLastBusinessDay,
+  isLeapYear,
+  toCronWeekday,
+} from './utils/calendar';
 
 export enum TimeUnit {
   Second = 'Second',
@@ -71,16 +82,6 @@ export class CronDate {
   }
 
   /**
-   * Determines if the given year is a leap year.
-   * @param {number} year - The year to check
-   * @returns {boolean} - True if the year is a leap year, false otherwise
-   * @private
-   */
-  static #isLeapYear(year: number): boolean {
-    return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-  }
-
-  /**
    * Returns daylight savings start time.
    * @returns {number | null}
    */
@@ -99,6 +100,7 @@ export class CronDate {
   /**
    * Discards the recorded daylight savings start window. The two halves are
    * only meaningful together, so neither is writable on its own.
+   * @ensures this.#dstStart === null && this.#dstStartLandingHour === null
    */
   clearDstStart(): void {
     this.#dstStart = null;
@@ -116,6 +118,8 @@ export class CronDate {
   /**
    * Sets daylight savings end time.
    * @param {number | null} value
+   * @requires value === null || !Number.isNaN(value)
+   * @ensures this.#dstEnd === value
    */
   set dstEnd(value: number | null) {
     this.#dstEnd = value;
@@ -296,7 +300,7 @@ export class CronDate {
    */
   getDay(): number {
     const weekday = this.#date.weekday;
-    return weekday === 7 ? 0 : weekday;
+    return toCronWeekday(weekday);
   }
 
   /**
@@ -370,8 +374,8 @@ export class CronDate {
   getRepeatedTimeShift(): number {
     const { zone, offset } = this.#date;
     const time = this.#date.toMillis();
-    const shift = zone.offset(time - 86_400_000) - offset;
-    if (shift <= 0 || zone.offset(time - shift * 60_000) !== offset + shift) {
+    const shift = getBackwardShift(zone.offset(time - 86_400_000), offset);
+    if (shift === 0 || zone.offset(time - shift * 60_000) !== offset + shift) {
       return 0;
     }
     return shift;
@@ -390,16 +394,11 @@ export class CronDate {
     }
 
     const { zone, offset } = this.#date;
-    let earlier = Math.floor((this.#date.toMillis() - shift * 60_000) / 1000);
-    let later = Math.floor(this.#date.toMillis() / 1000);
-    while (later - earlier > 1) {
-      const middle = Math.floor((earlier + later) / 2);
-      if (zone.offset(middle * 1000) === offset) {
-        later = middle;
-      } else {
-        earlier = middle;
-      }
-    }
+    const earlier = findLastSecondBefore(
+      Math.floor((this.#date.toMillis() - shift * 60_000) / 1000),
+      Math.floor(this.#date.toMillis() / 1000),
+      (second) => zone.offset(second * 1000) === offset,
+    );
     this.#date = DateTime.fromMillis(earlier * 1000, { zone });
     return true;
   }
@@ -448,7 +447,7 @@ export class CronDate {
    */
   getUTCDay(): number {
     const weekday = this.#getUTC().weekday;
-    return weekday === 7 ? 0 : weekday;
+    return toCronWeekday(weekday);
   }
 
   /**
@@ -593,16 +592,8 @@ export class CronDate {
    * @returns {boolean}
    */
   isLastDayOfMonth(): boolean {
-    const { day, month } = this.#date;
-
-    // Special handling for February in leap years
-    if (month === 2) {
-      const isLeap = CronDate.#isLeapYear(this.#date.year);
-      return day === DAYS_IN_MONTH[month - 1] - (isLeap ? 0 : 1);
-    }
-
-    // For other months, check against the static map
-    return day === DAYS_IN_MONTH[month - 1];
+    const { day, month, year } = this.#date;
+    return day === getLastDayOfMonth(month, isLeapYear(year));
   }
 
   /**
@@ -610,19 +601,10 @@ export class CronDate {
    * @returns {boolean}
    */
   isLastWeekdayOfMonth(): boolean {
-    const { day, month } = this.#date;
-
-    // Get the last day of the current month
-    let lastDay: number;
-    if (month === 2) {
-      // Special handling for February
-      lastDay = DAYS_IN_MONTH[month - 1] - (CronDate.#isLeapYear(this.#date.year) ? 0 : 1);
-    } else {
-      lastDay = DAYS_IN_MONTH[month - 1];
-    }
+    const { day, month, year } = this.#date;
 
     // Check if the current day is within 7 days of the end of the month
-    return day > lastDay - 7;
+    return isInLastWeek(day, getLastDayOfMonth(month, isLeapYear(year)));
   }
 
   /**
@@ -631,28 +613,8 @@ export class CronDate {
    * @returns {boolean}
    */
   isLastBusinessDayOfMonth(): boolean {
-    const weekday = this.getDay();
-    if (weekday === 0 || weekday === 6) {
-      return false;
-    }
-
-    const { day, month } = this.#date;
-    let lastDay: number;
-    if (month === 2) {
-      lastDay = DAYS_IN_MONTH[month - 1] - (CronDate.#isLeapYear(this.#date.year) ? 0 : 1);
-    } else {
-      lastDay = DAYS_IN_MONTH[month - 1];
-    }
-
-    // Every remaining day of the month after this one must be a weekend day
-    for (let offset = 1; day + offset <= lastDay; offset++) {
-      const remainingWeekday = (weekday + offset) % 7;
-      if (remainingWeekday !== 0 && remainingWeekday !== 6) {
-        return false;
-      }
-    }
-
-    return true;
+    const { day, month, year } = this.#date;
+    return isLastBusinessDay(this.getDay(), day, getLastDayOfMonth(month, isLeapYear(year)));
   }
 
   /**
@@ -681,7 +643,7 @@ export class CronDate {
     const currentHour = this.getHours();
     // Wall-clock hours crossed, modular so a step over midnight measures the
     // same as one within the day.
-    const advance = (currentHour - previousHour + 24) % 24;
+    const advance = getHoursAdvanced(previousHour, currentHour);
 
     // advance >= 2: at least one whole wall-clock hour was skipped, which
     // sub-hour shifts and calendar-day jumps must not qualify as.
@@ -689,7 +651,7 @@ export class CronDate {
       if (hoursLength !== 24) {
         // First skipped hour, then the hour landed on. Modulo carries a window
         // that starts at 23:00 over midnight.
-        this.#dstStart = (previousHour + 1) % 24;
+        this.#dstStart = getNextHour(previousHour);
         this.#dstStartLandingHour = currentHour;
       }
     } else if (advance === 0 && this.getMinutes() === 0 && this.getSeconds() === 0) {

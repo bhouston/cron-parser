@@ -1,6 +1,7 @@
 import { CronField, CronFieldOptions } from './CronField';
 import { CronMonth } from './CronMonth';
 import { CronChars, CronMax, CronMin, DayOfMonthRange, MonthRange } from './types';
+import { getLongestMonth } from '../utils/values';
 
 const MIN_DAY = 1;
 const MAX_DAY = 31;
@@ -36,7 +37,7 @@ export class CronDayOfMonth extends CronField {
    * @returns {number}
    */
   static hashMax(month: MonthRange[]): number {
-    return Math.max(...month.map((m) => (m === 2 ? 28 : CronMonth.daysInMonth[m - 1])));
+    return getLongestMonth(month, false);
   }
 
   static get min(): CronMin {

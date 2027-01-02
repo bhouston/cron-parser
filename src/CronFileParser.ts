@@ -1,5 +1,6 @@
 import { CronExpression } from './CronExpression';
 import { CronExpressionParser } from './CronExpressionParser';
+import { getScheduleLength, isIgnoredLine, removeQuotes } from './utils/syntax';
 
 export type CronFileParserResult = {
   variables: { [key: string]: string };
@@ -51,7 +52,7 @@ export class CronFileParser {
 
     for (const block of blocks) {
       const entry = block.trim();
-      if (entry.length === 0 || entry.startsWith('#')) {
+      if (isIgnoredLine(entry)) {
         continue;
       }
 
@@ -62,7 +63,7 @@ export class CronFileParser {
         const [, key, value] = variableMatch;
         // Define an own property so that a key such as `__proto__` cannot replace the prototype
         Object.defineProperty(result.variables, key, {
-          value: value.replace(/^(["'])(.*)\1$/, '$2'), // Remove one matching pair of quotes around the value
+          value: removeQuotes(value), // Remove one matching pair of quotes around the value
           enumerable: true,
           writable: true,
           configurable: true,
@@ -93,7 +94,7 @@ export class CronFileParser {
   static #parseEntry(entry: string): { interval: CronExpression; command?: string[] } {
     const atoms = entry.split(/\s+/);
     // A nickname such as `@daily` is the whole schedule, so the command starts right after it.
-    const scheduleLength = atoms[0].startsWith('@') ? 1 : 5;
+    const scheduleLength = getScheduleLength(atoms[0]);
     return {
       interval: CronExpressionParser.parse(atoms.slice(0, scheduleLength).join(' ')),
       command: atoms.slice(scheduleLength, atoms.length),

@@ -1,6 +1,8 @@
 import { CronDate, DateMathOp, TimeUnit } from './CronDate';
 import { CronFieldCollection } from './CronFieldCollection';
-import { CronFieldType, HourRange, MonthRange, SixtyRange } from './fields';
+import { HourRange, MonthRange, SixtyRange } from './fields';
+import { combineDayMatches, isInTimeSpan, isNthWeekday, isSkippedHourScheduled } from './utils/calendar';
+import { getMinOrMax, hasValue } from './utils/values';
 
 export type CronExpressionOptions = {
   currentDate?: Date | string | number | CronDate;
@@ -88,30 +90,6 @@ export class CronExpression {
   }
 
   /**
-   * Checks if the given value matches any element in the sequence.
-   *
-   * @param {number} value - The value to be matched.
-   * @param {number[]} sequence - The sequence to be checked against.
-   * @returns {boolean} - True if the value matches an element in the sequence; otherwise, false.
-   * @memberof CronExpression
-   * @private
-   */
-  static #matchSchedule(value: number, sequence: CronFieldType): boolean {
-    return sequence.some((element) => element === value);
-  }
-
-  /**
-   * Returns the minimum or maximum value from the given array of numbers.
-   *
-   * @param {number[]} values - An array of numbers.
-   * @param {boolean} reverse - If true, returns the maximum value; otherwise, returns the minimum value.
-   * @returns {number} - The minimum or maximum value.
-   */
-  #getMinOrMax(values: number[], reverse: boolean): number {
-    return values[reverse ? values.length - 1 : 0];
-  }
-
-  /**
    * Checks whether the given date falls on a DST transition day in its timezone.
    *
    * This is used to disable certain “direct set” fast paths on DST days, because setting the hour
@@ -155,7 +133,7 @@ export class CronExpression {
 
     // Roll over to the next/previous minute and start from the min/max allowed second.
     currentDate.applyDateOperation(dateMathVerb, TimeUnit.Minute, this.#fields.hour.values.length);
-    currentDate.setSeconds(this.#getMinOrMax(seconds, reverse));
+    currentDate.setSeconds(getMinOrMax(seconds, reverse));
   }
 
   /**
@@ -189,14 +167,14 @@ export class CronExpression {
 
     if (nextMinute !== null) {
       currentDate.setMinutes(nextMinute);
-      currentDate.setSeconds(this.#getMinOrMax(seconds, reverse));
+      currentDate.setSeconds(getMinOrMax(seconds, reverse));
       return;
     }
 
     // Roll over to the next/previous hour and start from the min/max allowed minute/second.
     currentDate.applyDateOperation(dateMathVerb, TimeUnit.Hour, this.#fields.hour.values.length);
-    currentDate.setMinutes(this.#getMinOrMax(minutes, reverse));
-    currentDate.setSeconds(this.#getMinOrMax(seconds, reverse));
+    currentDate.setMinutes(getMinOrMax(minutes, reverse));
+    currentDate.setSeconds(getMinOrMax(seconds, reverse));
   }
 
   /**
@@ -215,19 +193,6 @@ export class CronExpression {
 
     const day = currentDate.getDay();
     return expressions.some((expression) => day === parseInt(expression.toString().charAt(0), 10) % 7);
-  }
-
-  /**
-   * Determines if the current date matches the nth occurrence of a weekday in the month.
-   *
-   * @param {number} nthDay - The nth occurrence (1-5) from a `#` expression; values <= 0 mean no nth constraint.
-   * @param {CronDate} currentDate - The current date object.
-   * @returns {boolean} - True if there is no nth constraint, or the current date is the nth occurrence of its weekday; otherwise, false.
-   * @memberof CronExpression
-   * @private
-   */
-  static #isNthWeekdayOfMonthMatch(nthDay: number, currentDate: CronDate): boolean {
-    return nthDay <= 0 || Math.ceil(currentDate.getDate() / 7) === nthDay;
   }
 
   /**
@@ -395,39 +360,21 @@ export class CronExpression {
   #matchDayOfMonth(currentDate: CronDate): boolean {
     // Check if day of month and day of week fields are wildcards or restricted (not wildcard).
     const isDayOfMonthWildcardMatch = this.#fields.dayOfMonth.isWildcard;
-    const isRestrictedDayOfMonth = !isDayOfMonthWildcardMatch;
     const isDayOfWeekWildcardMatch = this.#fields.dayOfWeek.isWildcard;
-    const isRestrictedDayOfWeek = !isDayOfWeekWildcardMatch;
 
     // Calculate if the current date matches the day of month and day of week fields.
     const matchedDOM =
-      CronExpression.#matchSchedule(currentDate.getDate(), this.#fields.dayOfMonth.values) ||
+      hasValue(currentDate.getDate(), this.#fields.dayOfMonth.values as number[]) ||
       (this.#fields.dayOfMonth.hasLastChar && currentDate.isLastDayOfMonth()) ||
       (this.#fields.dayOfMonth.hasLastWeekdayChar && currentDate.isLastBusinessDayOfMonth());
     const nthDay = this.#fields.dayOfWeek.nthDay;
     const matchedDOW =
-      (CronExpression.#matchSchedule(currentDate.getDay(), this.#fields.dayOfWeek.values) &&
-        CronExpression.#isNthWeekdayOfMonthMatch(nthDay, currentDate)) ||
+      (hasValue(currentDate.getDay(), this.#fields.dayOfWeek.values as number[]) &&
+        isNthWeekday(nthDay, currentDate.getDate())) ||
       (this.#fields.dayOfWeek.hasLastChar &&
         CronExpression.#isLastWeekdayOfMonthMatch(this.#fields.dayOfWeek.values, currentDate));
 
-    // Rule 1: Both "day of month" and "day of week" are restricted; one or both must match the current day.
-    if (isRestrictedDayOfMonth && isRestrictedDayOfWeek && (matchedDOM || matchedDOW)) {
-      return true;
-    }
-
-    // Rule 2: "day of month" restricted and "day of week" not restricted; "day of month" must match the current day.
-    if (matchedDOM && !isRestrictedDayOfWeek) {
-      return true;
-    }
-
-    // Rule 3: "day of month" is a wildcard, "day of week" is not a wildcard, and "day of week" matches the current day.
-    if (isDayOfMonthWildcardMatch && !isDayOfWeekWildcardMatch && matchedDOW) {
-      return true;
-    }
-
-    // If none of the rules match, the match is rejected.
-    return false;
+    return combineDayMatches(isDayOfMonthWildcardMatch, isDayOfWeekWildcardMatch, matchedDOM, matchedDOW);
   }
 
   /**
@@ -439,25 +386,22 @@ export class CronExpression {
    * @returns {boolean} - True if the current hour matches the cron expression; otherwise, false.
    */
   #matchHour(currentDate: CronDate, dateMathVerb: DateMathOp, reverse: boolean): boolean {
-    const hourValues = this.#fields.hour.values;
-    const hours = hourValues as number[];
+    const hours = this.#fields.hour.values as number[];
 
     if (reverse && hours.length !== 24 && this.#checkDstTransition(currentDate) && currentDate.skipRepeatedTime()) {
       return false;
     }
 
     const currentHour = currentDate.getHours();
-    const isMatch = CronExpression.#matchSchedule(currentHour, hourValues);
+    const isMatch = hasValue(currentHour, hours);
     const isDstEnd = currentDate.dstEnd === currentHour;
 
     // DST start: accept the landing hour when a skipped hour was scheduled.
     // The walk is modular because a gap can wrap midnight, and confined to the
     // landing hour so it stops once the clock moves past the window.
     if (currentDate.dstStart !== null && currentDate.dstStartLandingHour === currentHour) {
-      for (let skipped = currentDate.dstStart; skipped !== currentHour; skipped = (skipped + 1) % 24) {
-        if (CronExpression.#matchSchedule(skipped, hourValues)) {
-          return true;
-        }
+      if (isSkippedHourScheduled(currentDate.dstStart, currentHour, hours)) {
+        return true;
       }
     }
 
@@ -498,8 +442,8 @@ export class CronExpression {
     } else {
       currentDate.setHours(nextHour);
     }
-    currentDate.setMinutes(this.#getMinOrMax(this.#fields.minute.values as number[], reverse));
-    currentDate.setSeconds(this.#getMinOrMax(this.#fields.second.values as number[], reverse));
+    currentDate.setMinutes(getMinOrMax(this.#fields.minute.values as number[], reverse));
+    currentDate.setSeconds(getMinOrMax(this.#fields.second.values as number[], reverse));
     return false;
   }
 
@@ -516,11 +460,9 @@ export class CronExpression {
       return;
     }
 
-    const currentTime = currentDate.getTime();
-    if (this.#startDate && currentTime < this.#startDate.getTime()) {
-      throw new Error(TIME_SPAN_OUT_OF_BOUNDS_ERROR_MESSAGE);
-    }
-    if (this.#endDate && currentTime > this.#endDate.getTime()) {
+    const startTime = this.#startDate ? this.#startDate.getTime() : null;
+    const endTime = this.#endDate ? this.#endDate.getTime() : null;
+    if (!isInTimeSpan(currentDate.getTime(), startTime, endTime)) {
       throw new Error(TIME_SPAN_OUT_OF_BOUNDS_ERROR_MESSAGE);
     }
   }
@@ -548,7 +490,7 @@ export class CronExpression {
     while (++stepCount < LOOP_LIMIT) {
       this.#validateTimeSpan(currentDate);
 
-      if (!CronExpression.#matchSchedule(currentDate.getMonth() + 1, this.#fields.month.values)) {
+      if (!hasValue(currentDate.getMonth() + 1, this.#fields.month.values as number[])) {
         currentDate.applyDateOperation(dateMathVerb, TimeUnit.Month, this.#fields.hour.values.length);
         continue;
       }
@@ -559,11 +501,11 @@ export class CronExpression {
       if (!this.#matchHour(currentDate, dateMathVerb, reverse)) {
         continue;
       }
-      if (!CronExpression.#matchSchedule(currentDate.getMinutes(), this.#fields.minute.values)) {
+      if (!hasValue(currentDate.getMinutes(), this.#fields.minute.values as number[])) {
         this.#moveToNextMinute(currentDate, dateMathVerb, reverse);
         continue;
       }
-      if (!CronExpression.#matchSchedule(currentDate.getSeconds(), this.#fields.second.values)) {
+      if (!hasValue(currentDate.getSeconds(), this.#fields.second.values as number[])) {
         this.#moveToNextSecond(currentDate, dateMathVerb, reverse);
         continue;
       }
