@@ -37,7 +37,7 @@
     "luxon": "^3.7.2"
   },
   "devDependencies": {
-    "verifyscript": "0.0.24",
+    "verifyscript": "0.0.26",
     "@tsd/typescript": "^6.0.3",
     "@types/jest": "^30.0.0",
     "@types/luxon": "^3.7.6",
